@@ -127,6 +127,7 @@ class DebugActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (currentInstance == this) currentInstance = null
+        EcarxWorkMode.onLog = null
         audioEngine.destroy()
         audioEngine.stopTestTone()
         carVolumeHelper.disconnect()
@@ -613,10 +614,7 @@ class DebugActivity : AppCompatActivity() {
             for (line in output.lines()) {
                 when {
                     line.startsWith("USAGE=") -> {
-                        val parts = line.split("|").associate {
-                            val (k, v) = it.split("=", limit = 2)
-                            k to v
-                        }
+                        val parts = parseKeyValueParts(line)
                         val groupId = parts["GROUP"]?.toIntOrNull()
                         if (groupId != null && groupId >= 0) {
                             appendLog("匹配成功: usage $usage → 音量组 $groupId")
@@ -659,10 +657,7 @@ class DebugActivity : AppCompatActivity() {
             for (line in output.lines()) {
                 when {
                     line.startsWith("DEVICE_GROUP=") -> {
-                        val parts = line.split("|").associate {
-                            val (k, v) = it.split("=", limit = 2)
-                            k to v
-                        }
+                        val parts = parseKeyValueParts(line)
                         val groups = parts["GROUPS"] ?: "none"
                         if (groups == "none") {
                             appendLog("未找到 $address 对应的音量组")
@@ -757,10 +752,7 @@ class DebugActivity : AppCompatActivity() {
                     appendLog("音量组数: ${line.substringAfter("GROUP_COUNT=")}")
                 }
                 line.startsWith("GROUP=") -> {
-                    val parts = line.split("|").associate {
-                        val (k, v) = it.split("=", limit = 2)
-                        k to v
-                    }
+                    val parts = parseKeyValueParts(line)
                     val gid = parts["GROUP"]?.toIntOrNull() ?: continue
                     val cur = parts["CUR"]?.toIntOrNull() ?: 0
                     val min = parts["MIN"]?.toIntOrNull() ?: 0
@@ -776,10 +768,7 @@ class DebugActivity : AppCompatActivity() {
                     }
                 }
                 line.startsWith("USAGE=") -> {
-                    val parts = line.split("|").associate {
-                        val (k, v) = it.split("=", limit = 2)
-                        k to v
-                    }
+                    val parts = parseKeyValueParts(line)
                     val usage = parts["USAGE"]
                     val group = parts["GROUP"]
                     appendLog("usage $usage → 组$group")
@@ -791,6 +780,14 @@ class DebugActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun parseKeyValueParts(line: String): Map<String, String> =
+        line.split("|")
+            .mapNotNull { segment ->
+                val idx = segment.indexOf('=')
+                if (idx <= 0) null else segment.substring(0, idx) to segment.substring(idx + 1)
+            }
+            .toMap()
 
     // ==================== ADB DSP Buttons ====================
 

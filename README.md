@@ -63,6 +63,7 @@ Hey！是一个专为车载 Android 系统（如吉利、领克等车型及改�
 | ... | `com.kooo.hey.action.PLAY_QUICK_5` ~ `12` | 支持最多 12 个自定义快捷音效插槽 |
 | **停止当前音效** | `com.kooo.hey.action.STOP_QUICK_SOUND` | 仅停止当前正在播放的快捷音效 |
 | **紧急一键全停** | `com.kooo.hey.action.STOP_ALL` | 停止所有车外喊话与音效输出 |
+| **轻量进程预热（可选）** | `com.kooo.hey.action.WARMUP` | 仅初始化配置与音频控制器，无界面、无服务常驻、无声音输出，适合开机后预热以消除首次冷启动延迟 |
 
 #### ADB 命令行调用示例：
 ```bash

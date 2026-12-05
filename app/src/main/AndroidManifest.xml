@@ -83,6 +83,7 @@
                 <action android:name="com.kooo.hey.action.TOGGLE_APP" />
                 <action android:name="com.kooo.hey.action.STOP_QUICK_SOUND" />
                 <action android:name="com.kooo.hey.action.STOP_ALL" />
+                <action android:name="com.kooo.hey.action.WARMUP" />
                 <action android:name="com.kooo.hey.action.PLAY_QUICK_1" />
                 <action android:name="com.kooo.hey.action.PLAY_QUICK_2" />
                 <action android:name="com.kooo.hey.action.PLAY_QUICK_3" />

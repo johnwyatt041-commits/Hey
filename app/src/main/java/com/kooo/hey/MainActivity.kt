@@ -31,7 +31,6 @@ import androidx.lifecycle.lifecycleScope
 import com.kooo.hey.audio.AmpManager
 import com.kooo.hey.audio.AudioEngine
 import com.kooo.hey.audio.AudioFocusHelper
-import com.kooo.hey.audio.CarVolumeHelper
 import com.kooo.hey.audio.EcarxWorkMode
 import com.kooo.hey.config.AppConfig
 import com.kooo.hey.databinding.ActivityMainBinding
@@ -89,7 +88,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var config: AppConfig
     private lateinit var audioEngine: AudioEngine
     private lateinit var audioFocusHelper: AudioFocusHelper
-    private lateinit var carVolumeHelper: CarVolumeHelper
     private lateinit var musicPlayerPanel: MusicPlayerPanel
 
     // ==================== State Machine ====================
@@ -106,6 +104,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var buttonDrawable: GradientDrawable
     private var btnColorAnimator: ValueAnimator? = null
     private var idleBreathAnimator: ValueAnimator? = null
+
+    private val quickPlayStateListener: (Boolean) -> Unit = {
+        runOnUiThread { updateQuickButtonsUi() }
+    }
+    private val quickTrackChangedListener: (MusicPlayerManager.Track, Int) -> Unit = { _, _ ->
+        runOnUiThread { updateQuickButtonsUi() }
+    }
 
     // Pulse ring color (changes with mode)
     private var currentPulseColor = 0
@@ -148,6 +153,7 @@ class MainActivity : AppCompatActivity() {
         AppLog.w(TAG, "Audio engine stopped unexpectedly: $reason")
         countdownTimer?.cancel()
         countdownTimer = null
+        audioEngine.stop()
         audioFocusHelper.releaseFocus()
         EcarxWorkMode.restore(this)
         showError("音频流异常中断: $reason")
@@ -222,7 +228,6 @@ class MainActivity : AppCompatActivity() {
         audioEngine = AudioEngine(this)
         audioFocusHelper = AudioFocusHelper(this)
         audioFocusHelper.requestFocus()
-        carVolumeHelper = CarVolumeHelper(this)
 
         // Load theme-aware colors
         colorBtnIdleFill = ContextCompat.getColor(this, R.color.btn_idle_fill)
@@ -264,7 +269,6 @@ class MainActivity : AppCompatActivity() {
         setupGuideButton()
         setupMusicPlayerPanel()
         setupQuickButtons()
-        startIdleBreathing()
 
         // Request permissions on startup
         requestMicrophonePermissionIfNeeded()
@@ -296,6 +300,7 @@ class MainActivity : AppCompatActivity() {
         }
         AmpManager.acquire(this, AmpManager.SESSION_FOREGROUND)
         if (::audioEngine.isInitialized) audioEngine.onAppForeground()
+        if (talkState == TalkState.IDLE) startIdleBreathing()
     }
 
     override fun onPause() {
@@ -306,6 +311,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         isInForeground = false
+        stopIdleBreathing()
         AmpManager.release(this, AmpManager.SESSION_FOREGROUND)
         if (::audioEngine.isInitialized) audioEngine.onAppBackground()
         AppLog.saveToPersistentLog(this)
@@ -319,6 +325,10 @@ class MainActivity : AppCompatActivity() {
         countdownTimer?.cancel()
         btnColorAnimator?.cancel()
         idleBreathAnimator?.cancel()
+        MusicPlaybackController.get(this).apply {
+            removePlayStateListener(quickPlayStateListener)
+            removeTrackChangedListener(quickTrackChangedListener)
+        }
         // Always release audio resources to guarantee mic is freed,
         // regardless of talkState (covers STOPPING, TALKING_*, etc.).
         // Guard with isInitialized in case Activity creation did not complete.
@@ -412,6 +422,8 @@ class MainActivity : AppCompatActivity() {
                 // 在 IO 挂起期间用户可能已经停止，检查状态避免启动后无法释放麦克风
                 if (talkState != TalkState.TALKING_COUNTDOWN && talkState != TalkState.TALKING_CONTINUOUS) {
                     AppLog.w(TAG, "Talk cancelled during setup, state=$talkState")
+                    audioFocusHelper.releaseFocus()
+                    EcarxWorkMode.restore(this@MainActivity)
                     return@launch
                 }
 
@@ -453,6 +465,8 @@ class MainActivity : AppCompatActivity() {
                 throw e
             } catch (e: Exception) {
                 AppLog.e(TAG, "Failed to start talking", e)
+                audioFocusHelper.releaseFocus()
+                EcarxWorkMode.restore(this@MainActivity)
                 showError(e.message ?: "未知错误")
                 animateToIdle()
             }
@@ -486,6 +500,7 @@ class MainActivity : AppCompatActivity() {
         binding.countdownRing.mode = CountdownRingView.Mode.COUNTDOWN
         binding.countdownRing.sweepAngle = 360f
         currentPulseColor = colorPulseRed
+        var urgentPulseStarted = false
 
         countdownTimer = object : CountDownTimer(COUNTDOWN_DURATION_MS, 50) {
             override fun onTick(millisUntilFinished: Long) {
@@ -499,7 +514,8 @@ class MainActivity : AppCompatActivity() {
                 // Pulse color follows countdown: red → yellow
                 currentPulseColor = lerpColor(colorPulseYellow, colorPulseRed, progress)
 
-                if (secs <= 10 && binding.countdownRing.mode == CountdownRingView.Mode.COUNTDOWN) {
+                if (secs <= 10 && !urgentPulseStarted && binding.countdownRing.mode == CountdownRingView.Mode.COUNTDOWN) {
+                    urgentPulseStarted = true
                     binding.countdownRing.startUrgentPulse()
                 }
             }
@@ -621,7 +637,7 @@ class MainActivity : AppCompatActivity() {
     // ==================== Idle Breathing ====================
 
     private fun startIdleBreathing() {
-        if (talkState != TalkState.IDLE) return
+        if (talkState != TalkState.IDLE || !isInForeground) return
         idleBreathAnimator?.cancel()
         idleBreathAnimator = ValueAnimator.ofArgb(colorBreathMin, colorBreathMax).apply {
             duration = 2500
@@ -775,6 +791,13 @@ class MainActivity : AppCompatActivity() {
             } else if (talkState == TalkState.IDLE) {
                 startTalkIfIdle()
             }
+        }
+    }
+
+    /** Execute configured start-talk action without toggling off an active session. */
+    fun startTalkAction() {
+        runOnUiThread {
+            performDefaultAction()
         }
     }
 
@@ -998,12 +1021,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupQuickButtons() {
         val musicManager = MusicPlaybackController.get(this)
-        musicManager.addPlayStateListener {
-            runOnUiThread { updateQuickButtonsUi() }
-        }
-        musicManager.addTrackChangedListener { _, _ ->
-            runOnUiThread { updateQuickButtonsUi() }
-        }
+        musicManager.addPlayStateListener(quickPlayStateListener)
+        musicManager.addTrackChangedListener(quickTrackChangedListener)
 
         binding.btnAddQuickButton.setOnClickListener {
             onAddQuickButtonClicked()
@@ -1060,7 +1079,7 @@ class MainActivity : AppCompatActivity() {
 
     fun updateQuickButtonsUi() {
         val musicManager = MusicPlaybackController.get(this)
-        val isPlaying = musicManager.isPlaying
+        val isActive = musicManager.isPlaying || musicManager.isPreparing
         val currentPath = musicManager.currentTrack?.path
 
         val container = binding.quickButtonsContainer
@@ -1074,7 +1093,7 @@ class MainActivity : AppCompatActivity() {
             val path = config.getQuickSoundPath(i)
             label.text = name
 
-            val isThisPlaying = isPlaying && path.isNotEmpty() && path == currentPath
+            val isThisPlaying = isActive && path.isNotEmpty() && path == currentPath
             if (isThisPlaying) {
                 button.setBackgroundResource(R.drawable.bg_func_button_active)
                 button.setImageResource(R.drawable.ic_pause)
@@ -1115,7 +1134,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val musicManager = MusicPlaybackController.get(this)
-        val isThisPlaying = musicManager.isPlaying && musicManager.currentTrack?.path == path
+        val isThisPlaying = musicManager.isTrackActive(path)
 
         if (isThisPlaying) {
             musicManager.stop()

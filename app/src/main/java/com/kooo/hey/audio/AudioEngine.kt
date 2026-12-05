@@ -557,6 +557,7 @@ class AudioEngine(private val context: Context) {
 
                 val wasRunning = isRunning.getAndSet(false)
                 if (exitError != null && wasRunning) {
+                    AmpManager.release(context, "engine")
                     val msg = exitError ?: "未知错误"
                     mainHandler.post {
                         onUnexpectedStop?.invoke(msg)

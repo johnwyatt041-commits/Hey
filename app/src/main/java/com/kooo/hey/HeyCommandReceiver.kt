@@ -3,10 +3,13 @@ package com.kooo.hey
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import com.kooo.hey.audio.MusicPlaybackController
 import com.kooo.hey.config.AppConfig
 import com.kooo.hey.log.AppLog
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Exported receiver for EVCC, automation tools, external apps, and ADB shell commands.
@@ -35,6 +38,7 @@ class HeyCommandReceiver : BroadcastReceiver() {
         const val ACTION_TOGGLE_APP        = "com.kooo.hey.action.TOGGLE_APP"
         const val ACTION_STOP_QUICK_SOUND  = "com.kooo.hey.action.STOP_QUICK_SOUND"
         const val ACTION_STOP_ALL          = "com.kooo.hey.action.STOP_ALL"
+        const val ACTION_WARMUP            = "com.kooo.hey.action.WARMUP"
         const val ACTION_PLAY_QUICK_PREFIX = "com.kooo.hey.action.PLAY_QUICK_"
         const val ACTION_PLAY_QUICK_1      = "com.kooo.hey.action.PLAY_QUICK_1"
         const val ACTION_PLAY_QUICK_2      = "com.kooo.hey.action.PLAY_QUICK_2"
@@ -42,6 +46,9 @@ class HeyCommandReceiver : BroadcastReceiver() {
         const val ACTION_PLAY_QUICK_4      = "com.kooo.hey.action.PLAY_QUICK_4"
         const val ACTION_PLAY_QUICK_5      = "com.kooo.hey.action.PLAY_QUICK_5"
         const val ACTION_PLAY_QUICK_6      = "com.kooo.hey.action.PLAY_QUICK_6"
+
+        private const val QUICK_SOUND_TOGGLE_GUARD_MS = 800L
+        private const val BROADCAST_ASYNC_TIMEOUT_MS = 2500L
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -67,6 +74,9 @@ class HeyCommandReceiver : BroadcastReceiver() {
             action == ACTION_STOP_ALL -> {
                 MusicPlaybackController.get(context).stop()
                 handleStopTalk()
+            }
+            action == ACTION_WARMUP -> {
+                handleWarmup(context)
             }
             action.startsWith(ACTION_PLAY_QUICK_PREFIX) -> {
                 val indexStr = action.removePrefix(ACTION_PLAY_QUICK_PREFIX)
@@ -101,7 +111,7 @@ class HeyCommandReceiver : BroadcastReceiver() {
         val inForeground = AppWakeupHelper.isAppInForeground(context)
         val main = MainActivity.instance
         if (inForeground && main != null) {
-            main.runOnUiThread { main.toggleTalkState() }
+            main.runOnUiThread { main.startTalkAction() }
         } else {
             val intent = Intent(context, MainActivity::class.java).apply {
                 action = ACTION_START_TALK
@@ -134,14 +144,28 @@ class HeyCommandReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun handleWarmup(context: Context) {
+        AppConfig(context)
+        MusicPlaybackController.get(context)
+        AppLog.i(TAG, "Warmup completed (lightweight config & controller initialized)")
+    }
+
     private fun handlePlayQuickSound(context: Context, slot: Int) {
         val config = AppConfig(context)
         if (slot in 0 until config.quickSoundCount) {
             val path = config.getQuickSoundPath(slot)
             val musicManager = MusicPlaybackController.get(context)
-            val isPlayingThis = musicManager.isPlaying && musicManager.currentTrack?.path == path
+            val isActiveThis = musicManager.isTrackActive(path)
 
-            if (isPlayingThis) {
+            if (isActiveThis) {
+                val elapsedMs = musicManager.elapsedSincePlayRequestMs
+                if (elapsedMs < QUICK_SOUND_TOGGLE_GUARD_MS) {
+                    AppLog.i(
+                        TAG,
+                        "Quick sound $slot re-triggered within ${elapsedMs}ms (<${QUICK_SOUND_TOGGLE_GUARD_MS}ms), ignoring accidental stop"
+                    )
+                    return
+                }
                 AppLog.i(TAG, "Quick sound $slot is playing, stopping")
                 musicManager.stop()
             } else if (path.isNotEmpty() && File(path).exists()) {
@@ -152,7 +176,28 @@ class HeyCommandReceiver : BroadcastReceiver() {
                     null
                 }
                 AppLog.i(TAG, "Playing quick sound $slot: $name ($path), customVol=$volume")
-                musicManager.playPath(path, name, isOneShot = true, volume = volume)
+                val pendingResult = goAsync()
+                val finished = AtomicBoolean(false)
+                val mainHandler = Handler(Looper.getMainLooper())
+                var timeoutRunnable: Runnable? = null
+                val finishOnce = {
+                    if (finished.compareAndSet(false, true)) {
+                        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                        try {
+                            pendingResult.finish()
+                        } catch (e: Exception) {
+                            AppLog.w(TAG, "PendingResult.finish() failed", e)
+                        }
+                    }
+                }
+                timeoutRunnable = Runnable {
+                    AppLog.w(TAG, "Quick sound $slot async broadcast timeout (${BROADCAST_ASYNC_TIMEOUT_MS}ms)")
+                    finishOnce()
+                }
+                mainHandler.postDelayed(timeoutRunnable, BROADCAST_ASYNC_TIMEOUT_MS)
+                musicManager.playPath(path, name, isOneShot = true, volume = volume) {
+                    finishOnce()
+                }
             } else {
                 AppLog.w(TAG, "Quick sound slot $slot has no audio file configured: $path")
             }

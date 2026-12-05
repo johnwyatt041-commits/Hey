@@ -17,12 +17,13 @@ object AppLog {
 
     private const val TAG = "AppLog"
     private const val PREFS_NAME = "app_settings"
-    private const val MAX_BUFFER_LINES = 5000
+    private const val MAX_BUFFER_LINES = 800
     private const val CURRENT_SESSION_LOG = "current_session.log"
     private const val PREVIOUS_SESSION_LOG = "previous_session.log"
 
     private val LOCK = Any()
     private val BUFFER = mutableListOf<String>()
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private var appContext: Context? = null
     private var defaultHandler: Thread.UncaughtExceptionHandler? = null
 
@@ -110,12 +111,12 @@ object AppLog {
     }
 
     private fun addToBuffer(level: Int, tag: String, message: String) {
-        val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val label = when (level) {
             Log.ERROR -> "E"; Log.WARN -> "W"; Log.INFO -> "I"; Log.DEBUG -> "D"; else -> "$level"
         }
-        val line = "$timestamp $label/$tag: $message"
         synchronized(LOCK) {
+            val timestamp = dateFormat.format(Date())
+            val line = "$timestamp $label/$tag: $message"
             BUFFER.add(line)
             if (BUFFER.size > MAX_BUFFER_LINES) {
                 BUFFER.subList(0, BUFFER.size - MAX_BUFFER_LINES).clear()

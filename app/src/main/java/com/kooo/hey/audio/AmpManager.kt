@@ -34,6 +34,7 @@ object AmpManager {
 
     /** Tracks whether the amp is currently on (to avoid redundant calls). */
     private val powered = AtomicBoolean(false)
+    private val ampLock = Any()
 
     private val handler = Handler(Looper.getMainLooper())
     private val powerOffRunnable = Runnable { executePowerOff() }
@@ -43,22 +44,28 @@ object AmpManager {
     /**
      * Acquire amp for [tag]. Powers on if this is the first session and usage == 72.
      * Safe to call multiple times with the same tag (idempotent).
+     *
+     * @return true if this call actually transitioned the amp from OFF to ON (cold power-on).
      */
-    fun acquire(context: Context, tag: String) {
-        if (!needsAmpManagement(context)) return
+    fun acquire(context: Context, tag: String): Boolean {
+        if (!needsAmpManagement(context)) return false
         handler.removeCallbacks(powerOffRunnable)
         sessions[tag] = true
         AppLog.d(TAG, "acquire($tag) sessions=${sessions.keys}")
-        if (!powered.get()) {
-            val code = getTransactionCode(context)
-            val err = setLockSound(code, 1)
-            if (err == null) {
-                powered.set(true)
-                AppLog.i(TAG, "Amp powered ON by $tag (txn=$code)")
-            } else {
-                AppLog.w(TAG, "Amp power-on failed (txn=$code): $err")
+        synchronized(ampLock) {
+            if (!powered.get()) {
+                val code = getTransactionCode(context)
+                val err = setLockSound(code, 1)
+                if (err == null) {
+                    powered.set(true)
+                    AppLog.i(TAG, "Amp powered ON by $tag (txn=$code)")
+                    return true
+                } else {
+                    AppLog.w(TAG, "Amp power-on failed (txn=$code): $err")
+                }
             }
         }
+        return false
     }
 
     /**
@@ -104,12 +111,18 @@ object AmpManager {
         if (!powered.get()) return
         val code = cachedTransactionCode
         Thread {
-            val err = setLockSound(code, 0)
-            if (err == null) {
-                powered.set(false)
-                AppLog.i(TAG, "Amp powered OFF (idle timeout, txn=$code)")
-            } else {
-                AppLog.w(TAG, "Amp power-off failed (txn=$code): $err")
+            synchronized(ampLock) {
+                if (sessions.isNotEmpty()) {
+                    AppLog.d(TAG, "Power-off cancelled before transact: sessions=${sessions.keys}")
+                } else if (powered.get()) {
+                    val err = setLockSound(code, 0)
+                    if (err == null) {
+                        powered.set(false)
+                        AppLog.i(TAG, "Amp powered OFF (idle timeout, txn=$code)")
+                    } else {
+                        AppLog.w(TAG, "Amp power-off failed (txn=$code): $err")
+                    }
+                }
             }
         }.start()
     }
@@ -128,17 +141,21 @@ object AmpManager {
     fun manualPowerOn(context: Context): String? {
         handler.removeCallbacks(powerOffRunnable)
         val code = getTransactionCode(context)
-        val err = setLockSound(code, 1)
-        if (err == null) powered.set(true)
-        return err
+        synchronized(ampLock) {
+            val err = setLockSound(code, 1)
+            if (err == null) powered.set(true)
+            return err
+        }
     }
 
     fun manualPowerOff(context: Context): String? {
         handler.removeCallbacks(powerOffRunnable)
         val code = getTransactionCode(context)
-        val err = setLockSound(code, 0)
-        if (err == null) powered.set(false)
-        return err
+        synchronized(ampLock) {
+            val err = setLockSound(code, 0)
+            if (err == null) powered.set(false)
+            return err
+        }
     }
 
     // ==================== Status ====================
